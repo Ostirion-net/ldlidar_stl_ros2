@@ -19,6 +19,25 @@
 
 #include "serial_interface_linux.h"
 #include "log_module.h"
+#include <chrono>
+#include <cstdio>
+#include <cerrno>
+
+// OST25_SERIAL_DIAGNOSTICS
+
+namespace {
+struct SerialDiagnostics {
+    unsigned long timeouts = 0;
+    unsigned long select_errors = 0;
+    unsigned long read_errors = 0;
+    unsigned long zero_reads = 0;
+    unsigned long empty_reads = 0;
+    int select_errno = 0;
+    int read_errno = 0;
+};
+
+thread_local SerialDiagnostics diag;
+}
 
 
 #define MAX_ACK_BUF_LEN 4096
@@ -121,33 +140,64 @@ bool SerialInterfaceLinux::Close() {
   return true;
 }
 
-bool SerialInterfaceLinux::ReadFromIO(uint8_t *rx_buf, uint32_t rx_buf_len,
-                                   uint32_t *rx_len) {
-  static timespec timeout = {0, (long)(100 * 1e6)};
-  int32_t len = -1;
 
-  if (IsOpened()) {
+bool SerialInterfaceLinux::ReadFromIO(
+    uint8_t *rx_buf, uint32_t rx_buf_len, uint32_t *rx_len) {
+
+    timespec timeout = {0, 100000000L};
+
+    if (rx_len)
+        *rx_len = 0;
+
+    if (!IsOpened())
+        return false;
+
     fd_set read_fds;
     FD_ZERO(&read_fds);
     FD_SET(com_handle_, &read_fds);
-    int r = pselect(com_handle_ + 1, &read_fds, NULL, NULL, &timeout, NULL);
+
+    int r = pselect(
+        com_handle_ + 1, &read_fds,
+        NULL, NULL, &timeout, NULL);
+
     if (r < 0) {
-      // Select was interrupted
-      if (errno == EINTR) {
+        diag.select_errno = errno;
+        diag.select_errors++;
         return false;
-      }
-    } else if (r == 0) {  // timeout
-      return false;
     }
 
-    if (FD_ISSET(com_handle_, &read_fds)) {
-      len = (int32_t)read(com_handle_, rx_buf, rx_buf_len);
-      if ((len != -1) && rx_len) {
-        *rx_len = len;
-      }
+    if (r == 0) {
+        diag.timeouts++;
+        return false;
     }
-  }
-  return len == -1 ? false : true;
+
+    if (!FD_ISSET(com_handle_, &read_fds))
+        return false;
+
+    int32_t len = read(com_handle_, rx_buf, rx_buf_len);
+
+    if (len < 0) {
+        int err = errno;
+
+        if (err == EAGAIN || err == EWOULDBLOCK) {
+            diag.empty_reads++;
+        } else {
+            diag.read_errno = err;
+            diag.read_errors++;
+        }
+
+        return false;
+    }
+
+    if (len == 0) {
+        diag.zero_reads++;
+        return true;
+    }
+
+    if (rx_len)
+        *rx_len = len;
+
+    return true;
 }
 
 bool SerialInterfaceLinux::WriteToIo(const uint8_t *tx_buf, uint32_t tx_buf_len,
@@ -163,21 +213,95 @@ bool SerialInterfaceLinux::WriteToIo(const uint8_t *tx_buf, uint32_t tx_buf_len,
   return len == -1 ? false : true;
 }
 
-void SerialInterfaceLinux::RxThreadProc(void *param) {
-  SerialInterfaceLinux *cmd_if = (SerialInterfaceLinux *)param;
-  char *rx_buf = new char[MAX_ACK_BUF_LEN + 1];
-  while (!cmd_if->rx_thread_exit_flag_.load()) {
-    uint32_t readed = 0;
-    bool res = cmd_if->ReadFromIO((uint8_t *)rx_buf, MAX_ACK_BUF_LEN, &readed);
-    if (res && readed) {
-      cmd_if->rx_count_ += readed;
-      if (cmd_if->read_callback_ != nullptr) {
-        cmd_if->read_callback_(rx_buf, readed);
-      }
-    }
-  }
 
-  delete[] rx_buf;
+void SerialInterfaceLinux::RxThreadProc(void *param) {
+
+    using Clock = std::chrono::steady_clock;
+
+    SerialInterfaceLinux *cmd_if =
+        (SerialInterfaceLinux *)param;
+
+    char *rx_buf = new char[MAX_ACK_BUF_LEN + 1];
+
+    auto last_data = Clock::now();
+    auto last_report = last_data;
+
+    unsigned long interval_bytes = 0;
+    bool reception_lost = false;
+
+    while (!cmd_if->rx_thread_exit_flag_.load()) {
+
+        uint32_t readed = 0;
+
+        bool res = cmd_if->ReadFromIO(
+            (uint8_t *)rx_buf,
+            MAX_ACK_BUF_LEN,
+            &readed);
+
+        auto now = Clock::now();
+
+        if (res && readed) {
+
+            last_data = now;
+            interval_bytes += readed;
+            cmd_if->rx_count_ += readed;
+
+            if (reception_lost) {
+                std::fprintf(stderr,
+                    "[OST25 SERIAL] RX RECOVERED\n");
+                reception_lost = false;
+            }
+
+            if (cmd_if->read_callback_ != nullptr) {
+                cmd_if->read_callback_(rx_buf, readed);
+            }
+        }
+
+        now = Clock::now();
+
+        auto gap_ms =
+            std::chrono::duration_cast<
+                std::chrono::milliseconds>(
+                now - last_data).count();
+
+        if (gap_ms >= 1000 && !reception_lost) {
+
+            reception_lost = true;
+
+            std::fprintf(stderr,
+                "[OST25 SERIAL] RX LOST: %lld ms\n",
+                (long long)gap_ms);
+        }
+
+        double elapsed =
+            std::chrono::duration<double>(
+                now - last_report).count();
+
+        if (elapsed >= 5.0) {
+
+            std::fprintf(stderr,
+                "[OST25 SERIAL] "
+                "RX=%.0f B/s gap=%lld ms "
+                "timeouts=%lu "
+                "select_errors=%lu errno=%d "
+                "read_errors=%lu errno=%d "
+                "zero_reads=%lu empty_reads=%lu\n",
+                interval_bytes / elapsed,
+                (long long)gap_ms,
+                diag.timeouts,
+                diag.select_errors,
+                diag.select_errno,
+                diag.read_errors,
+                diag.read_errno,
+                diag.zero_reads,
+                diag.empty_reads);
+
+            interval_bytes = 0;
+            last_report = now;
+        }
+    }
+
+    delete[] rx_buf;
 }
 
 } // namespace ldlidar
