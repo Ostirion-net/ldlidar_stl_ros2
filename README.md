@@ -1,3 +1,44 @@
+# OSTIRION — LDRobot LiDAR ROS 2 Driver
+
+Maintained by [OSTIRION](https://www.ostirion.net)
+for the OST25 autonomous mobile robot platform.
+
+This repository is a maintained fork of the original
+[LDRobot ROS 2 driver](https://github.com/ldrobotSensorTeam/ldlidar_stl_ros2).
+
+## OSTIRION improvements
+
+- Explicit POSIX threads header inclusion for build compatibility.
+- Corrected serial `pselect()` error handling.
+- Serial reception throughput monitoring.
+- Serial timeout and communication error counters.
+- Detection of serial reception loss and recovery.
+- Periodic communication health reporting.
+
+## Validation status
+
+- Platform: Ubuntu 24.04 LTS.
+- ROS distribution: ROS 2 Jazzy.
+- Sensor: LDRobot LD19.
+- Compilation: successful.
+- Normal serial communication: verified.
+- Intermittent communication failure: under investigation.
+
+Automatic communication recovery is not currently implemented.
+
+## Configuration management
+
+- Upstream baseline: `bf668a8`.
+- OSTIRION reference: SNS 34-20-00.
+- Changes are documented in [CHANGELOG.md](CHANGELOG.md).
+
+The original manufacturer's MIT licence and copyright
+notices are retained.
+
+---
+
+## Original manufacturer documentation
+
 - [cn](#操作指南)
 - [en](#Instructions)
 # 操作指南
