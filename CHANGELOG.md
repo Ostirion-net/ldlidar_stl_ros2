@@ -35,3 +35,14 @@ Implementation commit: 5737488
 - Intermittent LiDAR timeout root cause remains unresolved.
 - Automatic communication recovery is not implemented.
 - Long-duration reliability validation remains pending.
+
+## 2026-12-16 — Driver cleanup
+
+- Removed temporary serial diagnostic instrumentation.
+- Retained serial error handling and compilation improvements.
+- Diagnostic implementation preserved in commit 5737488.
+- USB cable replacement passed 3h 35m 36s of endurance testing.
+- Cleaned driver passed runtime validation:
+  front 9.93 Hz, rear 9.87 Hz, combined 9.80 Hz.
+- Original USB cable remains the probable root cause.
+- Previous instrumentation descriptions are historical.
